@@ -7,8 +7,9 @@
 # (workflow_dispatch, autorisé avec le jeton du dépôt) : la chaîne ne s'interrompt plus. Le planning horaire reste
 # en filet de sécurité si la chaîne casse. « concurrency » garde un seul passage en cours et un seul en attente.
 #
-# Chaque passage appelle seulement GET /health toutes les 9 minutes (ni secret, ni donnée). /health ne touche pas à
-# la base : la base de données peut se mettre en veille quand personne n'utilise le site. Dépôt public : minutes
+# Chaque passage appelle GET /health toutes les 9 minutes (ni secret, ni donnée). /health ne touche pas à la base ; or
+# Aiven éteint les bases gratuites sans activité continue. Environ une fois par heure (un tour sur six, dès le
+# premier), le réveil lit donc aussi le catalogue public, qui interroge la base (2026-12-19). Dépôt public : minutes
 # gratuites. Un service allumé tout le mois (744 h) tient dans les 750 h gratuites de Render.
 name: Réveil du serveur
 on:
@@ -29,12 +30,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run reveil.yml --repo "$GITHUB_REPOSITORY" --ref main || echo "passage suivant non lancé"
-      - name: Appeler /health toutes les 9 minutes pendant près de 6 h
+      - name: Appeler /health toutes les 9 minutes et lire la base chaque heure, pendant près de 6 h
         run: |
           fin=$(( $(date +%s) + 345 * 60 ))
+          tour=0
           while [ "$(date +%s)" -lt "$fin" ]; do
             curl -sS -o /dev/null -w "$(date -u +%H:%M) HTTP %{http_code} en %{time_total} s\n" \
               --max-time 150 --retry 3 --retry-delay 10 --retry-all-errors \
               https://plateforme-educative-api.onrender.com/health || echo "$(date -u +%H:%M) pas de réponse"
+            if [ $(( tour % 6 )) -eq 0 ]; then
+              curl -sS -o /dev/null -w "$(date -u +%H:%M) base : HTTP %{http_code} en %{time_total} s\n" \
+                --max-time 60 --retry 2 --retry-delay 10 --retry-all-errors \
+                https://plateforme-educative-api.onrender.com/api/v1/catalog || echo "$(date -u +%H:%M) base : pas de réponse"
+            fi
+            tour=$(( tour + 1 ))
             sleep 540
           done
