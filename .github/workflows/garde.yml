@@ -1,0 +1,37 @@
+# Garde du réveil (2026-12-19). Demande du propriétaire : « utilise toutes les méthodes nécessaires pour que le site
+# ne dorme pas ». Le réveil (reveil.yml) est une chaîne : si un maillon manque, plus rien ne tient le serveur éveillé.
+# La garde tourne à part : à la fin de chaque passage du réveil et toutes les 10 minutes environ (GitHub en saute),
+# elle appelle le serveur et relance le réveil s'il n'a ni passage en cours ni passage en attente.
+name: Garde du réveil
+on:
+  schedule:
+    - cron: "4-59/10 * * * *"
+  workflow_run:
+    workflows: ["Réveil du serveur"]
+    types: [completed]
+  workflow_dispatch:
+permissions:
+  actions: write
+concurrency:
+  group: garde
+  cancel-in-progress: false
+jobs:
+  garde:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Appeler le serveur
+        run: |
+          curl -sS -o /dev/null -w "$(date -u +%H:%M) HTTP %{http_code} en %{time_total} s\n" \
+            --max-time 150 --retry 3 --retry-delay 10 --retry-all-errors \
+            https://plateforme-educative-api.onrender.com/health || echo "pas de réponse"
+      - name: Relancer le réveil s'il s'est arrêté
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          actifs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow reveil.yml --limit 20 --json status \
+            --jq '[.[] | select(.status != "completed")] | length')
+          echo "passages du réveil en cours ou en attente : $actifs"
+          if [ "$actifs" -eq 0 ]; then
+            gh workflow run reveil.yml --repo "$GITHUB_REPOSITORY" --ref main && echo "réveil relancé"
+          fi
